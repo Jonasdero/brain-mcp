@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.env
+.env.*
+!.env.example
+.data/
+*.db
+*.db-*
+.venv/
+.uvcache/
+*.log
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+# never commit credentials
+*credentials*.txt

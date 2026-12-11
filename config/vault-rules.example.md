@@ -1,0 +1,4 @@
+- Each folder `Projects/<project>/` has one main note `_Index.md` with the current state under `## Status`. Read it first.
+- When the user asks you to record project work: update `## Status` of the main note with edit_note and put details into a dated note `YYYY-MM-DD <topic>.md` in the project folder.
+- New notes have frontmatter with one `type`: `meeting`, `decision` or `reference`. Keep the language of the note.
+- Never write a token, password or cookie into a note.

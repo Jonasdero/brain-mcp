@@ -1,0 +1,82 @@
+[build-system]
+# Pinned exactly and equal to the uv version used everywhere (Dockerfile, CI,
+# dev container). uv_build has no dependencies, so the isolated build env
+# contains exactly this one package instead of an unpinned hatchling tree.
+requires = ["uv_build==0.12.19"]
+build-backend = "uv_build"
+
+[project]
+name = "brain-mcp"
+version = "0.1.0"
+description = "MCP server for one Obsidian vault: git sync, local hybrid search, single-user OAuth 2.1 gateway"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # mcp 2.x renamed mcp.server.fastmcp -> mcp.server.mcpserver. Cap until the
+    # gateway is ported to the new API.
+    "mcp==1.30.0",
+    # Already transitive via mcp; declared because brain_mcp imports them directly.
+    "anyio==4.15.1",
+    "starlette==1.3.1",
+    "uvicorn==0.34.0",
+    # Embedder client (Ollama /api/embed).
+    "httpx==0.28.1",
+    # Frontmatter parser (yaml.safe_load only).
+    "pyyaml==6.0.3",
+    # Vector distance functions for the SQLite index.
+    "sqlite-vec==0.1.9",
+]
+
+[project.scripts]
+brain-mcp-server = "brain_mcp.server:main"
+brain-mcp-hash-password = "brain_mcp.http.hash_password:main"
+brain-mcp-revoke-tokens = "brain_mcp.http.revoke:main"
+brain-mcp-install-secret = "brain_mcp.http.install_secret:main"
+brain-mcp-healthcheck = "brain_mcp.healthcheck:main"
+
+[tool.uv]
+# Supply-chain rule: no package newer than 14 days enters the lock.
+# Raise the date together with an explicit dependency bump, never silently.
+exclude-newer = "2026-09-26T00:00:00Z"
+# Security fix: certifi < 2026.10.18 ships emSign roots with compromised intermediates.
+exclude-newer-package = { certifi = "2026-10-19T00:00:00Z" }
+
+[tool.uv.build-backend]
+module-name = "brain_mcp"
+module-root = "src"
+
+[dependency-groups]
+dev = [
+    "pytest==9.0.3",
+    "pytest-timeout==2.4.0",
+    "ruff==0.16.9",
+    "mypy==2.3.1",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "N", "SIM", "RUF", "ASYNC"]
+# S608: dynamic SQL is only ever built from "?" placeholders and constant column names.
+ignore = ["N818", "S608", "E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E501", "S101", "S105", "S106", "S108", "S311", "S603", "S607", "S104"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests", "scripts"]
+follow_imports = "silent"
+warn_unreachable = true
+explicit_package_bases = true
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["yaml", "yaml.*", "sqlite_vec", "sqlite_vec.*"]
+ignore_missing_imports = true

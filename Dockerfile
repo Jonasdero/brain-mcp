@@ -26,11 +26,12 @@ FROM ${UV_IMAGE} AS uv
 # ---- dev: python + uv + git + curl, used by scripts/dev.sh (lint, types, tests) ----
 FROM ${PYTHON_IMAGE} AS dev
 ARG GIT_VERSION
+ARG SSH_VERSION
 COPY --from=uv /uv /usr/local/bin/uv
 # git: the integration tests run real git against a local bare remote. curl: the ops-script tests
-# call it. Dev image only, never shipped.
+# call it. openssh-client: the known_hosts check of REPO_URL runs ssh-keygen -F. Dev image only, never shipped.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl "git=${GIT_VERSION}" \
+    && apt-get install -y --no-install-recommends curl "git=${GIT_VERSION}" "openssh-client=${SSH_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' git)" ge 1:2.46 \
     && rm -rf /var/lib/apt/lists/*
 ENV UV_PYTHON_DOWNLOADS=never \

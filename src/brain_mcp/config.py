@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
+import subprocess
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -122,12 +124,54 @@ def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
     return value
 
 
-#: The only remotes a production server accepts: a GitHub repository over ssh,
-#: or over port 443 when port 22 is blocked. The image pins only GitHub's host keys.
-REPO_URL_RE = re.compile(
-    r"(?:git@github\.com:|ssh://git@ssh\.github\.com:443/)"
-    r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.git"
-)
+#: Production remotes: a git server over SSH as user ``git`` (GitHub, Forgejo, Gitea, GitLab ...),
+#: scp form ``git@host:path.git`` or ``ssh://git@host[:port]/path.git``. The host must be pinned in the
+#: known_hosts file (KNOWN_HOSTS_PATH); the image ships GitHub's keys only.
+_HOST = r"(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*)"
+_SEG = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}"
+_PATH = rf"(?P<path>{_SEG}(?:/{_SEG}){{0,4}}\.git)"
+_SCP_RE = re.compile(rf"git@{_HOST}:{_PATH}")
+_SSH_RE = re.compile(rf"ssh://git@{_HOST}(?::(?P<port>[0-9]{{1,5}}))?/{_PATH}")
+
+
+def parse_ssh_remote(url: str) -> tuple[str, int] | None:
+    """(host, port) of an allowed SSH remote, or None. No ``..`` path segment, no option-like host."""
+    match = _SCP_RE.fullmatch(url) or _SSH_RE.fullmatch(url)
+    if match is None or ".." in match.group("path"):
+        return None
+    port = int(match.groupdict().get("port") or 22)
+    if not 1 <= port <= 65535:
+        return None
+    return match.group("host").lower(), port
+
+
+def known_hosts_name(host: str, port: int) -> str:
+    """The name ssh looks up in known_hosts: ``host`` for port 22, ``[host]:port`` otherwise."""
+    return host if port == 22 else f"[{host}]:{port}"
+
+
+def _host_is_pinned(path: str, name: str) -> bool:
+    """True when ssh's own lookup (``ssh-keygen -F``) finds a key for ``name`` in ``path`` that is
+    not revoked and not a CA marker. ssh does the matching (wildcards, hashed names, negation)."""
+    keygen = shutil.which("ssh-keygen")
+    if keygen is None:
+        return False
+    try:
+        # name passed parse_ssh_remote (no option-like text); path is the configured file.
+        done = subprocess.run(  # noqa: S603
+            [keygen, "-F", name, "-f", path],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    lines = [line for line in done.stdout.splitlines() if line and not line.startswith("#")]
+    return done.returncode == 0 and any(not line.startswith("@") for line in lines)
+
+
 DEFAULT_EXCLUDE_GLOBS = ".obsidian/**,.trash/**,.git/**,.claude/**,.serena/**,.github/**"
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 #: File in DATA_DIR whose mtime is the last successful sync (read by the container healthcheck).
@@ -313,7 +357,8 @@ class VaultConfig:
         if not url:
             raise ValueError("Missing required env var: REPO_URL")
         is_file = url.startswith("file://")
-        if not (REPO_URL_RE.fullmatch(url) or (is_file and switches.allow_file_remote)):
+        remote = None if is_file else parse_ssh_remote(url)
+        if not (remote or (is_file and switches.allow_file_remote)):
             raise ValueError("REPO_URL: not an allowed repository URL")
         branch = env.get("REPO_BRANCH") or "main"
         if not _BRANCH_RE.match(branch) or ".." in branch:
@@ -332,7 +377,7 @@ class VaultConfig:
         net_t = switches.git_timeout_s or NETWORK_GIT_TIMEOUT_S
         repo_dir = env.get("REPO_DIR") or DEFAULT_REPO_DIR
         data_dir = env.get("DATA_DIR") or "/data"
-        return cls(
+        config = cls(
             repo_url=url,
             repo_branch=branch,
             repo_dir=repo_dir,
@@ -364,3 +409,8 @@ class VaultConfig:
                 env, forbidden_dirs=(switches.secrets_dir, data_dir, repo_dir)
             ),
         )
+        if remote and not _host_is_pinned(config.known_hosts_path, known_hosts_name(*remote)):
+            raise ValueError(
+                "REPO_URL: its host has no pinned key in the known_hosts file (KNOWN_HOSTS_PATH)"
+            )
+        return config

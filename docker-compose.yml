@@ -63,6 +63,8 @@ services:
       MCP_RATE_LIMIT_PER_MIN: ${MCP_RATE_LIMIT_PER_MIN:-60}
       REPO_URL: ${REPO_URL:-git@github.com:your-org/your-vault.git}
       REPO_BRANCH: ${REPO_BRANCH:-main}
+      # known_hosts with the pinned host key of the git server; empty = GitHub's keys in the image.
+      KNOWN_HOSTS_PATH: ${KNOWN_HOSTS_PATH:-}
       # Comma-separated relative globs excluded from reads, search and writes.
       EXCLUDE_GLOBS: ${EXCLUDE_GLOBS:-}
       EMBED_URL: http://embedder:11434

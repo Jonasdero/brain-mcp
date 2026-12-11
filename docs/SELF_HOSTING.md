@@ -18,8 +18,10 @@ This guide runs brain-mcp with Docker Compose behind your own TLS reverse proxy.
 
 - A host with Docker and Docker Compose. The embedder needs about 3 GB of memory, the server at most 512 MB.
 - A DNS name for the server and a reverse proxy that terminates TLS (Caddy, Traefik, nginx).
-- Your vault as a GitHub repository. The server reaches it over SSH with a deploy key.
-  GitHub's host keys are pinned in the image (`docker/github_known_hosts`).
+- Your vault as a git repository on a server you reach over SSH: GitHub, Forgejo, Gitea, GitLab or another
+  git server. The server uses a deploy key. GitHub's host keys are pinned in the image
+  (`docker/github_known_hosts`). For another git server you pin its host key yourself
+  ([Other git servers](#other-git-servers)).
 - `openssl` on the host, to make random secrets.
 
 ## Deployment overview
@@ -37,7 +39,7 @@ flowchart TB
     repo[("Volume brain_repo<br/>vault clone, a cache")]
     data[("Volume brain_data<br/>index.db, auth.db, stats.db")]
     secrets[("Volume brain_secrets<br/>secret files, deploy key<br/>mounted read-only")]
-    github[("Vault repository<br/>on GitHub")]
+    github[("Vault repository<br/>on your git server")]
 
     internet -- "HTTPS 443" --> proxy
     proxy -- "HTTP" --> server
@@ -63,7 +65,7 @@ Create `.env` next to `docker-compose.yml`. It holds configuration only, never s
 COMPOSE_PROJECT_NAME=brain
 PUBLIC_BASE_URL=https://brain.example.com
 OAUTH_CLIENT_ID=claude-connector
-REPO_URL=git@github.com:your-org/your-vault.git   # or ssh://git@ssh.github.com:443/your-org/your-vault.git
+REPO_URL=git@github.com:your-org/your-vault.git   # or ssh://git@git.example.com:2222/you/your-vault.git
 GIT_AUTHOR_NAME=Brain MCP Bot
 GIT_AUTHOR_EMAIL=brain-mcp-bot@users.noreply.github.com
 ```
@@ -120,8 +122,25 @@ helper ssh-keygen -q -t ed25519 -N "" -C brain-mcp -f /secrets/deploy_key
 helper ssh-keygen -y -f /secrets/deploy_key
 ```
 
-Add the printed public key to the vault repository on GitHub (Settings, Deploy keys). Keep it read-only for the
+Add the printed public key as a deploy key to the vault repository on your git server (on GitHub and Forgejo:
+Settings, Deploy keys). Keep it read-only for the
 read tools. Allow write access only when you enable the [write tools](#write-tools).
+
+### Other git servers
+
+The image pins only GitHub's host keys. For another git server, pin its host key in a known_hosts file in the
+secrets volume:
+
+```bash
+ssh-keyscan -p 2222 git.example.com > known_hosts   # leave out -p for port 22
+ssh-keygen -lf known_hosts                          # compare with the fingerprints your server shows
+helper sh -c 'umask 077; cat > /secrets/known_hosts' < known_hosts
+```
+
+Then set `KNOWN_HOSTS_PATH=/secrets/known_hosts` and `REPO_URL=ssh://git@git.example.com:2222/you/your-vault.git`.
+Compare the fingerprints over a channel you trust, for example the admin page of your server. The server refuses
+to start when ssh finds no key for the host of `REPO_URL` in that file (`ssh-keygen -F`). The SSH user
+must be `git`, which is the default of GitHub, Forgejo, Gitea and GitLab.
 
 ## 5. Configure the reverse proxy
 
@@ -198,7 +217,8 @@ Set these variables in `.env`. `docker-compose.yml` passes them to the server. S
 | `COMPOSE_PROJECT_NAME` | name of the folder | Prefix of the volume, network and image names. The examples use `brain` |
 | `PUBLIC_BASE_URL` | none, required | Public HTTPS origin, for example `https://brain.example.com`. The OAuth issuer and the resource `<PUBLIC_BASE_URL>/mcp` come from it |
 | `OAUTH_CLIENT_ID` | none, required | Client id of the main OAuth client. You enter it in the client |
-| `REPO_URL` | `git@github.com:your-org/your-vault.git` | SSH URL of the vault repository |
+| `REPO_URL` | `git@github.com:your-org/your-vault.git` | SSH URL of the vault repository: `git@host:path.git` or `ssh://git@host[:port]/path.git` |
+| `KNOWN_HOSTS_PATH` | `/app/github_known_hosts` | known_hosts file with the pinned host key of the git server. The server refuses to start when the host of `REPO_URL` is not in it |
 | `REPO_BRANCH` | `main` | Branch that the server reads and writes |
 | `GIT_AUTHOR_NAME` | `Brain MCP Bot` | Author name of the commits of the write tools |
 | `GIT_AUTHOR_EMAIL` | `brain-mcp-bot@users.noreply.github.com` | Author email of the commits of the write tools |
@@ -275,7 +295,7 @@ docker compose ps
 
 | What | Where | Back it up? |
 |---|---|---|
-| Your notes | The vault repository on GitHub | Yes, as for any git repository. The server keeps no other copy of your notes |
+| Your notes | The vault repository on your git server | Yes, as for any git repository. The server keeps no other copy of your notes |
 | OAuth tokens and grants | `auth.db` in `brain_brain_data` | Optional. Without it, each client must sign in again |
 | Usage statistics | `stats.db` in `brain_brain_data` | Optional. It keeps 30 days only |
 | Index | `index.db` in `brain_brain_data` | No. The server builds it again |
@@ -302,7 +322,7 @@ docker compose start brain-mcp
 ```
 
 If you lose the secrets volume, do steps 3 and 4 again. Then enter the new client secret in each client, add the
-new deploy key on GitHub and remove the old one.
+new deploy key on your git server and remove the old one.
 
 ## Secret rotation and token revocation
 
@@ -333,13 +353,13 @@ or note text, so you can share it after you remove host names.
 | 429 `Too Many Requests` for all users | All requests seem to come from the proxy address | Set `TRUST_PROXY_HOPS` or `CLIENT_IP_HEADER` (step 5) |
 | Consent page says `Unknown client_id.` | The client id in the client differs from `OAUTH_CLIENT_ID` | Enter the same id in the client |
 | Consent page says `redirect_uri is not registered for this client.` | The callback of the client is not in `ALLOWED_REDIRECT_URIS` | Use `--callback-port 33418` in Claude Code, or add the exact callback URI |
-| `get_status` shows `repo_ok: false` | The deploy key is missing on GitHub, or `REPO_URL` is wrong | Add the key (step 4). Use the port 443 form of `REPO_URL` if port 22 is blocked |
+| `get_status` shows `repo_ok: false` | The deploy key is missing on the git server, or `REPO_URL` is wrong | Add the key (step 4). On GitHub, use `ssh://git@ssh.github.com:443/...` if port 22 is blocked |
 | Answers have `stale: true` | The last sync failed | Read `last_error_class` in `get_status`. Check the network and the deploy key |
 | Tools answer `INDEX_NOT_READY` | The first index build is still running | Wait and try again |
 | `search` answers `degraded: "fts_only"` | The embedder is down or vectors are still pending | Run `docker compose ps embedder`. Wait until `embeddings_pending` is `0` |
 | Write tools are missing in the client | Write tools are off | See [Write tools](#write-tools) |
 | A write answers `FORBIDDEN_PATH` | The folder is not in `WRITE_ALLOWED_PREFIXES`, or the note is an agent instruction file | Change `WRITE_ALLOWED_PREFIXES` or write somewhere else |
-| A write answers `GIT_UNAVAILABLE` | The deploy key has no write access, or GitHub is not reachable | Allow write access for the deploy key on GitHub. Read the note again before you try again |
+| A write answers `GIT_UNAVAILABLE` | The deploy key has no write access, or the git server is not reachable | Allow write access for the deploy key on the git server. Read the note again before you try again |
 
 ## Hidden notes
 
@@ -363,7 +383,7 @@ refused.
 Write tools are off by default. To enable them:
 
 1. Read ADR 0004 ([write tools](./adr/0004-write-tools.md)).
-2. Give the deploy key write access on GitHub (Settings, Deploy keys).
+2. Give the deploy key write access on the git server (Settings, Deploy keys).
 3. Set `WRITE_TOOLS_ENABLED=1` and `WRITE_ALLOWED_PREFIXES` in `.env`, for example
    `WRITE_ALLOWED_PREFIXES=Journal/,Resources/`.
 4. Run `docker compose up -d`. `get_status` then shows `writes_enabled: true`.

@@ -43,7 +43,7 @@ flowchart TB
         clone[("Vault clone<br/>/repo")]
         emb["embedder<br/>Ollama, bge-m3"]
     end
-    gh[("Vault repository<br/>on GitHub")]
+    gh[("Vault repository<br/>on your git server")]
 
     client -- "HTTPS + bearer token" --> proxy
     proxy -- "HTTP :8080" --> gw
@@ -84,7 +84,7 @@ flowchart TB
 | A Linux host with Docker and Docker Compose, about 4 GB of free memory | The embedder uses up to 3 GB, the server up to 512 MB |
 | A DNS name, for example `brain.example.com` | OAuth needs one fixed public HTTPS address |
 | A reverse proxy that terminates TLS (Caddy, Traefik, nginx) | The server publishes no port and speaks plain HTTP |
-| Your vault as a GitHub repository | The server clones it over SSH with a deploy key |
+| Your vault as a git repository on a server you reach over SSH (GitHub, Forgejo, Gitea, GitLab ...) | The server clones it with a deploy key |
 
 ### Steps
 
@@ -94,7 +94,7 @@ flowchart TB
 | 2. Configure | `cp .env.example .env`, then set `PUBLIC_BASE_URL`, `OAUTH_CLIENT_ID`, `REPO_URL` | [Configure](./docs/SELF_HOSTING.md#1-configure) |
 | 3. Start | `docker compose up -d --build` | The server answers 503 until step 4 is done |
 | 4. Install the secrets | Client secret, origin secret, admin password hash | [Install the secrets](./docs/SELF_HOSTING.md#3-install-the-secrets) |
-| 5. Add the deploy key | Create it in the secrets volume, add it to the vault repository on GitHub | [Create the deploy key](./docs/SELF_HOSTING.md#4-create-the-deploy-key) |
+| 5. Add the deploy key | Create it in the secrets volume, add it to the vault repository on your git server | [Create the deploy key](./docs/SELF_HOSTING.md#4-create-the-deploy-key) |
 | 6. Route the proxy | Forward `https://brain.example.com` to `brain-mcp:8080` and set `X-Main-Auth` | [Configure the reverse proxy](./docs/SELF_HOSTING.md#5-configure-the-reverse-proxy) |
 | 7. Check | `curl -s https://brain.example.com/.well-known/oauth-protected-resource/mcp` | [Check the server](./docs/SELF_HOSTING.md#6-check-the-server) |
 

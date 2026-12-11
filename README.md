@@ -33,7 +33,7 @@ the embedding model run on your host, so no note text leaves your server for ind
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     client["MCP client<br/>(claude.ai, Claude Code)"]
     proxy["Your reverse proxy<br/>TLS, sets X-Main-Auth"]
     subgraph host["Your host (Docker Compose)"]

@@ -227,7 +227,7 @@ The server keeps a git clone of the vault and an SQLite index of the clone. The 
 The server builds them again when they are lost.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph triggers["Triggers"]
         read["A read tool call<br/>(at most every 30 s)"]
         timer["Scheduler<br/>(every 10 min)"]

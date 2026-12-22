@@ -21,7 +21,7 @@ the embedding model run on your host, so no note text leaves your server for ind
 - **Your vault stays in git.** The server keeps a clone of your vault repository and syncs it with
   fast-forward merges only. Every write is one commit. The server never force-pushes.
 - **Read-only by default.** Write tools (`append_note`, `edit_note`, `write_note`) are off until you switch them
-  on. Then each write needs the content hash of the note that the client read.
+  on. Then an edit or a replacement of a note needs the content hash of the version that the client read.
 - **OAuth 2.1 built in.** Static clients, PKCE S256, refresh token rotation and a consent page that asks for
   your admin password. No dynamic client registration.
 - **No sessions to lose.** Stateless Streamable HTTP. A restart or a redeploy does not break a connected client.

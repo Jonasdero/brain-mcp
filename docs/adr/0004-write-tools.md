@@ -81,15 +81,22 @@ All checks run in `paths.check_write_path` and inside the transaction, on the NF
 
 ### Content and volume
 
-- Active content (T9): a conservative count rule instead of syntax patterns (a pattern filter is never
+- Active content (T9): a conservative marker rule instead of syntax patterns (a pattern filter is never
   complete; the review bypassed the first one with list-item fences, no-break spaces, `<code>` and entity
-  forms). The text is normalized (HTML entities decoded until stable, NFKC, all whitespace and invisible
-  characters removed, casefolded); then each marker kind is counted separately in the old and the new
-  bytes: `dataviewjs`, `$=` (only after a backtick or the `>` of a `<code>` tag, so maths is not refused),
+  forms). The text is normalized (HTML entities decoded and backslashes removed until stable, NFKC, all
+  whitespace and invisible characters removed, casefolded; an entity that cannot be decoded is refused);
+  then the old and the new bytes are searched for each marker kind: `dataviewjs`, `$=` (only after a
+  backtick or the `>` of a tag, so maths is not refused; Dataview reads the rendered text of a `<code>`
+  element, where tags and markup vanish, so text with both `<code` and `$` counts as `$=`; it also
+  reads the `<code>` of a fenced or indented code block, so a line whose first `$` starts `$=` counts),
   `<script`, `javascript:`, `<%` (Templater: with the whole vault writable, a templates folder is
-  reachable). A write is refused (`FORBIDDEN_CONTENT`, the message names the marker) when any
-  kind occurs more often, so kinds cannot be swapped. It still over-matches (for example `javascript:` in prose); a
-  note that already has such text stays editable as long as it gets no more of it. The only complete fix
+  reachable). A write that adds a marker to a note without one is refused (`FORBIDDEN_CONTENT`, the
+  message names the marker). A note that already has a marker is read-only for the server: every write
+  to it is refused, also a plain append. Trade-off: two review rounds bypassed a parser of block ends
+  (fake closing fences, code spans, script end tags), and without such a parser even an append without a
+  marker can land inside an open fence, `<script`, `<%` or `$=` span and become code. The owner edits
+  such notes in Obsidian. The rule over-matches (for example `javascript:` or `dataviewjs` in prose
+  makes a note read-only). The check is linear in the note size. The only complete fix
   is in the Obsidian settings of each desktop clone: set `enableDataviewJs: false` and `enableInlineDataviewJs: false`, and keep Templater's "Trigger Templater on new file creation" off.
 - A note written by the server is at most 256 KB, the limit of `read_note`, so every note stays readable
   and editable.

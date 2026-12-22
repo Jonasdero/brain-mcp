@@ -16,64 +16,82 @@ from collections.abc import Callable
 
 from . import errors
 from .config import MAX_WRITE_BYTES
-from .markdown import fence_state
+from .markdown import fence_state, parse_heading
 
 WriteOp = Callable[[bytes | None], bytes]
 
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
-_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
-_WANTED_RE = re.compile(r"^(#{1,6})[ \t]+(.+)$")
 
 
 #: Markers of executable content, searched in normalized text (see ``_normalize``). ``<%`` opens
 #: a Templater command. ``$=`` counts only as the start of inline code (after a backtick or the
-#: ``>`` of a ``<code>`` tag), so maths such as ``$a$ = $b$`` is not refused.
+#: ``>`` of a tag), so maths such as ``$a$ = $b$`` is not refused. Dataview reads the rendered
+#: text of a ``<code>`` element, where tags and markup vanish: text with ``<code`` and ``$``
+#: counts as ``$=`` too. It also reads the ``<code>`` of a code block (fenced or indented), which
+#: is literal text from a line start: a raw line whose first ``$`` starts ``$=`` counts too.
 _ACTIVE_MARKERS = ("dataviewjs", "$=", "<script", "javascript:", "<%")
 _INLINE_DATAVIEW_RE = re.compile(r"(?<=[`>])\$=")
 
 
 def _normalize(data: bytes) -> str:
-    """Text as a hostile writer cannot disguise it: entities decoded until stable, NFKC,
-    every whitespace and invisible character removed, casefolded."""
+    """Text as a hostile writer cannot disguise it: entities decoded and backslashes removed until
+    stable, NFKC, every whitespace, backslash and invisible character removed, casefolded."""
     text = data.decode("utf-8", errors="replace")
     for _ in range(10):
-        decoded = html.unescape(text)
+        try:
+            decoded = html.unescape(text).replace("\\", "")
+        except ValueError:  # a numeric entity too long to convert to a number
+            raise errors.tool_error(
+                errors.FORBIDDEN_CONTENT, "the text has an entity that cannot be decoded"
+            ) from None
         if decoded == text:
             break
         text = decoded
     text = unicodedata.normalize("NFKC", text)
     text = "".join(
-        ch for ch in text if not ch.isspace() and unicodedata.category(ch) not in ("Cf", "Cc")
+        ch
+        for ch in text
+        if not ch.isspace() and ch != "\\" and unicodedata.category(ch) not in ("Cf", "Cc")
     )
     return text.casefold()
 
 
-def active_marker_counts(data: bytes | None) -> dict[str, int]:
-    """How often each marker kind occurs (``dataviewjs``, ``$=``, ``<script``, ``javascript:``, ``<%``)."""
+def _first_marker(data: bytes | None) -> str | None:
+    """The first marker kind in the normalized text, or None."""
     text = _normalize(data or b"")
-    counts = {marker: text.count(marker) for marker in _ACTIVE_MARKERS}
-    counts["$="] = len(_INLINE_DATAVIEW_RE.findall(text))
-    return counts
+    lines = (data or b"").decode("utf-8", errors="replace").splitlines()
+    if (
+        _INLINE_DATAVIEW_RE.search(text)
+        or ("<code" in text and "$" in text)
+        or any("$=" in line and line.index("$=") == line.index("$") for line in lines)
+    ):
+        return "$="
+    return next((m for m in _ACTIVE_MARKERS if m != "$=" and m in text), None)
 
 
 def check_no_new_active_content(old: bytes | None, new: bytes) -> None:
-    """A write must not add executable content to a note (ADR 0004, threat T9).
+    """A write must not add executable content, nor change a note that has some (ADR 0004, T9).
 
-    A conservative rule instead of syntax rules (a pattern filter is never complete): every
-    marker kind is counted separately in the old and the new bytes, and the write is refused
-    when any kind occurs more often. A kind cannot be swapped for another, and a note that has
-    such text stays editable as long as it does not get more of it.
+    A conservative rule instead of syntax rules (a pattern filter or a parser of block ends is
+    never complete): a note with any marker kind is read-only for the server, because even a
+    plain append can land inside an open block and become code. A write to any other note is
+    refused when the new bytes have a marker.
     """
-    before, after = active_marker_counts(old), active_marker_counts(new)
-    for marker in _ACTIVE_MARKERS:
-        if after[marker] > before[marker]:
-            # the marker is a constant of the server, never note content
-            raise errors.tool_error(
-                errors.FORBIDDEN_CONTENT,
-                f'the text adds "{marker}", which Obsidian may run as code (Dataview JS, script '
-                "tags, Templater); spaces and invisible characters are ignored when matching. "
-                "Rephrase or remove it",
-            )
+    if _first_marker(old):
+        raise errors.tool_error(
+            errors.FORBIDDEN_CONTENT,
+            "the note contains text that Obsidian may run as code (Dataview JS, script tags, "
+            "Templater), so the server does not change it. The owner can edit it in Obsidian",
+        )
+    marker = _first_marker(new)
+    if marker:
+        # the marker is a constant of the server, never note content
+        raise errors.tool_error(
+            errors.FORBIDDEN_CONTENT,
+            f'the text adds "{marker}", which Obsidian may run as code (Dataview JS, script '
+            "tags, Templater); spaces and invisible characters are ignored when matching. "
+            "Rephrase or remove it",
+        )
 
 
 def content_sha(data: bytes) -> str:
@@ -135,18 +153,18 @@ def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
     for i in range(start, len(lines)):
         if inside[i]:
             continue
-        match = _HEADING_RE.match(lines[i].rstrip("\r\n"))
-        if match:
-            found.append((i, len(match.group(1)), unicodedata.normalize("NFC", match.group(2))))
+        heading = parse_heading(lines[i].rstrip("\r\n"))
+        if heading:
+            found.append((i, heading[0], unicodedata.normalize("NFC", heading[1])))
     return found
 
 
 def _insert_in_section(text: str, heading: str, addition: str) -> str:
     wanted = unicodedata.normalize("NFC", heading.strip())
     level: int | None = None
-    pinned = _WANTED_RE.match(wanted)
-    if pinned:
-        level, wanted = len(pinned.group(1)), pinned.group(2).strip()
+    pinned = parse_heading(wanted)
+    if pinned and pinned[1]:
+        level, wanted = pinned
     lines = text.splitlines(keepends=True)
     headings = _headings(lines)
     matches = [h for h in headings if h[2] == wanted and (level is None or h[1] == level)]

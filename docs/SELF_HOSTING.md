@@ -359,6 +359,7 @@ or note text, so you can share it after you remove host names.
 | `search` answers `degraded: "fts_only"` | The embedder is down or vectors are still pending | Run `docker compose ps embedder`. Wait until `embeddings_pending` is `0` |
 | Write tools are missing in the client | Write tools are off | See [Write tools](#write-tools) |
 | A write answers `FORBIDDEN_PATH` | The folder is not in `WRITE_ALLOWED_PREFIXES`, or the note is an agent instruction file | Change `WRITE_ALLOWED_PREFIXES` or write somewhere else |
+| A write answers `FORBIDDEN_CONTENT` | The new text or the note has a marker of executable content (`dataviewjs`, inline `$=`, `<script`, `javascript:`, `<%`), also in prose | Rephrase the text. A note that has a marker is read-only for the server: edit it in Obsidian |
 | A write answers `GIT_UNAVAILABLE` | The deploy key has no write access, or the git server is not reachable | Allow write access for the deploy key on the git server. Read the note again before you try again |
 
 ## Hidden notes
@@ -366,6 +367,10 @@ or note text, so you can share it after you remove host names.
 `EXCLUDE_GLOBS` (comma-separated relative globs) hides notes from reads, search and writes. A set value
 replaces the default `.obsidian/**,.trash/**,.git/**,.claude/**,.serena/**,.github/**`, so repeat those
 entries, for example `EXCLUDE_GLOBS=.obsidian/**,.trash/**,.git/**,.claude/**,.serena/**,.github/**,Private/**`.
+In a pattern, `*` also matches `/`, and a pattern also hides what is below a match: `Private`, `Private/` and
+`Private/**` hide the folder `Private`, and `**/Private` hides it at any depth.
+`/**/` also stands for `/`, and a `[` also matches itself: `Notes [old]/**` hides that folder.
+To use a class such as `[Pp]` and a literal `[` in one pattern, write the literal one as `[[]`.
 A change takes effect at the next start; newly hidden notes are removed from the index then.
 
 ## Append-only notes

@@ -98,6 +98,43 @@ class DevSwitches:
         )
 
 
+_MAX_GLOBSTARS = 4
+
+
+def _expand_excludes(globs: tuple[str, ...]) -> tuple[str, ...]:
+    """``EXCLUDE_GLOBS`` as ``paths._excluded`` matches them (fnmatch on the NFC path).
+
+    NFC like the paths, without a leading ``./``. Each pattern ``X`` also hides what is below a
+    match (``X/**``); ``X/`` hides only that (so ``*/`` hides every folder, not every note).
+    A ``**`` part also stands for no folder (``A/**/B`` also as ``A/B``, ``**/X`` also as ``X``),
+    in every combination, so a pattern has at most ``_MAX_GLOBSTARS`` of them. A pattern with
+    ``[`` also matches with ``[`` as a plain character (``Notes [old]``). More is hidden, never
+    less. An empty, ``.`` or ``..`` part would match no path, so it stops the start.
+    """
+    out: list[str] = []
+    for raw in globs:
+        glob = unicodedata.normalize("NFC", raw)
+        while glob.startswith("./"):
+            glob = glob[2:]
+        folder = glob.endswith("/")
+        parts = glob.rstrip("/").split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError(
+                "EXCLUDE_GLOBS: patterns must be relative paths without empty, . or .. parts"
+            )
+        # a last ``**`` stays: dropping it would turn ``Notes*/**`` into ``Notes*`` (hides notes)
+        stars = [i for i, part in enumerate(parts[:-1]) if part == "**"]
+        if parts.count("**") > _MAX_GLOBSTARS:
+            raise ValueError(f"EXCLUDE_GLOBS: at most {_MAX_GLOBSTARS} ** parts in a pattern")
+        for mask in range(1 << len(stars)):
+            gone = {stars[k] for k in range(len(stars)) if mask >> k & 1}
+            kept = "/".join(part for i, part in enumerate(parts) if i not in gone)
+            for variant in (kept, kept.replace("[", "[[]")) if "[" in kept else (kept,):
+                below = variant if variant.endswith("/**") else variant + "/**"
+                out += [below] if folder or below == variant else [variant, below]
+    return tuple(dict.fromkeys(v for v in out if v and v != "/**"))
+
+
 def _positive_float(env: Mapping[str, str], name: str, default: float) -> float:
     raw = env.get(name, "")
     if not raw:
@@ -369,6 +406,7 @@ class VaultConfig:
         globs = tuple(g for g in globs if g)
         if any(g.startswith("/") or "\x00" in g for g in globs):
             raise ValueError("EXCLUDE_GLOBS: patterns must be relative paths")
+        globs = _expand_excludes(globs)
         notes = tuple(n.strip() for n in env.get("APPEND_ONLY_NOTES", "").split(","))
         notes = tuple(n for n in notes if n)
         if any(n.startswith("/") or "\x00" in n for n in notes):

@@ -156,7 +156,7 @@ flowchart TD
     sync -- fails --> gu["GIT_UNAVAILABLE, nothing written"]
     sync -- ok --> hash{"if_hash matches<br/>the current note?"}
     hash -- no --> hm["HASH_MISMATCH"]
-    hash -- yes --> content{"New note at most 256 KB,<br/>changed, no new<br/>executable content?"}
+    hash -- yes --> content{"New note at most 256 KB,<br/>changed, old and new<br/>without executable content?"}
     content -- no --> cr["TOO_LARGE, NO_CHANGE<br/>or FORBIDDEN_CONTENT"]
     content -- yes --> push["One commit, push to the remote"]
     push -- "remote moved twice" --> cf["CONFLICT, nothing written"]
@@ -167,6 +167,9 @@ flowchart TD
 - The server never writes in hidden folders (`.obsidian/`, `.github/`), non-markdown files or agent instruction
   files (for example `AGENTS.md`, `CLAUDE.md`, `MEMORY.md`).
 - Executable content means text that Obsidian plugins can run: Dataview JS, script tags, Templater.
+  The server looks for markers of it (`dataviewjs`, inline `$=`, `<script`, `javascript:`, `<%`), also in
+  prose. A note that has a marker is read-only for the server: every write to it answers
+  `FORBIDDEN_CONTENT`. Edit such a note in Obsidian.
 - Each write is one commit with the message `mcp: <tool> <path>`.
 - When a push fails, the server checks the remote. When the commit is not there, it resets its clone to the
   remote branch and tries once more.

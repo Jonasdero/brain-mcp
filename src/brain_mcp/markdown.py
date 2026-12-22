@@ -22,7 +22,7 @@ OVERLAP_MAX_CHARS = 200
 MAX_TAG_CHARS = 100
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_HEADING_RE = re.compile(r"^(#{1,3})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_HEADING_OPEN_RE = re.compile(r" {0,3}(#{1,6})[ \t]+")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 # Bounded scheme: an unbounded `\w+://` is quadratic on a long line of word characters (a clipping
 # with one huge line must not stall the server).
@@ -217,6 +217,29 @@ def link_keys_for_path(path: str) -> tuple[str, str]:
     return stem.rsplit("/", 1)[-1], stem
 
 
+def parse_heading(line: str) -> tuple[int, str] | None:
+    """(level, title) of an ATX heading line (up to 3 spaces indent), in linear time.
+
+    A closing ``#`` sequence counts only after a space or tab, or as the whole title (CommonMark).
+    """
+    match = _HEADING_OPEN_RE.match(line)
+    if not match:
+        return None
+    title = line[match.end() :].rstrip(" \t")
+    without = title.rstrip("#")
+    if not without or without[-1] in " \t":
+        title = without.rstrip(" \t")
+    return len(match.group(1)), title
+
+
+def _index_heading(line: str) -> tuple[int, str] | None:
+    """A heading of level 1 to 3 at the line start with a title: the ones the index uses."""
+    found = None if line.startswith(" ") or len(line) > MAX_HEADING_CHARS else parse_heading(line)
+    if not found or found[0] > 3 or not found[1].strip():
+        return None
+    return found[0], found[1].strip()
+
+
 def _title(frontmatter: dict[str, Any] | None, body: str, path: str) -> str:
     if frontmatter:
         raw = frontmatter.get("title")
@@ -225,10 +248,9 @@ def _title(frontmatter: dict[str, Any] | None, body: str, path: str) -> str:
     lines = body.split("\n")
     inside = _fence_state(lines)
     for line, fenced in zip(lines, inside, strict=True):
-        if not fenced and len(line) <= MAX_HEADING_CHARS:
-            match = re.match(r"^#[ \t]+(.+?)[ \t]*#*[ \t]*$", line)
-            if match:
-                return match.group(1).strip()
+        found = None if fenced else _index_heading(line)
+        if found and found[0] == 1:
+            return found[1]
     name = path.rsplit("/", 1)[-1]
     return name[:-3] if name.endswith(".md") else name
 
@@ -249,9 +271,9 @@ def _sections(body: str) -> list[_Section]:
     stack: list[tuple[int, str]] = []
     sections = [_Section("", [])]
     for line, fenced in zip(lines, inside, strict=True):
-        match = None if fenced or len(line) > MAX_HEADING_CHARS else _HEADING_RE.match(line)
-        if match:
-            level, title = len(match.group(1)), match.group(2).strip()
+        found = None if fenced else _index_heading(line)
+        if found:
+            level, title = found
             stack = [(lv, t) for lv, t in stack if lv < level]
             stack.append((level, title))
             sections.append(_Section(" > ".join(t for _, t in stack), [line]))

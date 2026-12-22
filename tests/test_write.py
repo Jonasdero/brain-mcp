@@ -1047,6 +1047,22 @@ ACTIVE = [
     "[x](java\u200bscript:alert(1))\n",
     "<%* tR += tp.system.exec('x') %>\n",  # Templater
     "< %= x %>\n",
+    # Dataview reads the rendered text of a <code> element: escapes, tags and markup vanish
+    "<code>\\$= dv.pages()</code>\n",
+    "<code>$<b></b>= dv.pages()</code>\n",
+    "<code>**$= x**</code>\n",
+    "<code>_$= x_</code>\n",
+    "<code>==$= x==</code>\n",
+    "<code>$<!-- -->= x</code>\n",
+    "<code>$\\= x</code>\n",
+    "[x](javascript\\:alert(1))\n",
+    # Dataview also reads the <code> of a code block: its text starts at a line start
+    "~~~\n$= dv.pages()\n~~~\n",
+    "```js\n$= dv.pages()\n```\n",
+    "Text.\n\n    $= dv.pages()\n",  # indented code block
+    "-     $= dv.pages()\n",  # indented code block in a list item
+    "Text.\r\r    $= dv.pages()\r",
+    pytest.param("&#" + "1" * 5_000 + ";\n", id="entity-of-5000-digits"),  # refused, no crash
 ]
 
 
@@ -1078,21 +1094,58 @@ def test_refusal_names_the_marker_and_plain_math_prose_passes(
     text = code_of(client, "append_note", path=BETA, text="run <%* x %> now")
     assert text.startswith("FORBIDDEN_CONTENT") and '"<%"' in text
     before = remote_count(vault)
-    client.call("append_note", path=BETA, text="Maths: $a$ = $b$, and 100 $ = 92 EUR.")
+    client.call("append_note", path=BETA, text="Maths: $a$ = $b$, $c$= $d$, and 100 $ = 92 EUR.")
     assert remote_count(vault) == before + 1
 
 
-def test_note_that_already_has_executable_content_stays_editable_without_adding_more(
+def test_every_write_to_a_note_with_executable_content_is_refused(
     start_vault_server: Start, vault: Vault
 ) -> None:
-    old = "# Old\n\n```dataviewjs\ndv.paragraph(1)\n```\n"
-    vault.peer.commit_and_push("Resources/old-js.md", old)
+    # without a parser even a plain append can land inside an open block and become code
+    notes = {
+        "Resources/fence.md": "# Dash\n\n```dataviewjs\ndv.paragraph(1)\n```\n\nPlain text.\n",
+        "Resources/open-fence.md": "# Dash\n\n```dataviewjs\nlet a=1\n",
+        "Resources/inline.md": "# Dash\n\nOpen: `$= dv.x`\n",
+        "Resources/script.md": "# Dash\n\n<script>let a = 1</script>\n",
+        "Resources/templater.md": "# Dash\n\nDate: <% tp.date.now() %>\n",
+        "Resources/link.md": "# Dash\n\n[x](javascript:y)\n",
+        "Resources/mention.md": "# Dash\n\n- fixed the dataviewjs table\n",
+    }
+    vault.peer.commit_files({**notes})
     client = start_vault_server(**ENABLED)
-    client.call("append_note", path="Resources/old-js.md", text="A plain line.")
-    assert remote_raw(vault, "Resources/old-js.md") == old + "A plain line.\n"
-    assert code_of(
-        client, "append_note", path="Resources/old-js.md", text="```dataviewjs\ny\n```"
-    ).startswith("FORBIDDEN_CONTENT")
+    before, head = remote_count(vault), remote_head(vault)
+    for path, old in notes.items():
+        attempts = (
+            ("append_note", {"path": path, "text": "require('child_process')"}),
+            ("append_note", {"path": path, "text": "- plain", "heading": "Dash"}),
+            (
+                "edit_note",
+                {"path": path, "old_str": "# Dash", "new_str": "# Board", "if_hash": sha(old)},
+            ),
+            ("write_note", {"path": path, "content": "# Dash\n\nPlain.\n", "if_hash": sha(old)}),
+        )
+        for name, args in attempts:
+            text = code_of(client, name, **args)
+            assert text.startswith("FORBIDDEN_CONTENT") and "Obsidian" in text, (name, path)
+    assert remote_count(vault) == before and remote_head(vault) == head
+
+
+def test_notes_without_executable_content_stay_fully_editable(
+    start_vault_server: Start, vault: Vault
+) -> None:
+    path = "Resources/plain.md"
+    vault.peer.commit_and_push(path, "# Plan\n\nText.\n\n# Next\n")
+    client = start_vault_server(**ENABLED)
+    before = remote_count(vault)
+    client.call("append_note", path=path, text="- one")
+    client.call("append_note", path=path, text="- two", heading="Plan")
+    now = remote_raw(vault, path)
+    client.call("edit_note", path=path, old_str="Text.", new_str="Words.", if_hash=sha(now))
+    assert remote_raw(vault, path) == "# Plan\n\nWords.\n- two\n\n# Next\n- one\n"
+    now = remote_raw(vault, path)
+    client.call("write_note", path=path, content="# Plan\n\nNew.\n", if_hash=sha(now))
+    assert remote_raw(vault, path) == "# Plan\n\nNew.\n"
+    assert remote_count(vault) == before + 4
 
 
 def test_nul_in_text_and_heading_inside_frontmatter(
@@ -1123,30 +1176,49 @@ def test_configured_prefixes_limit_where_writes_go(start_vault_server: Start, va
     assert remote_count(vault) == before + 1
 
 
-def test_swapping_one_executable_marker_for_another_is_refused(
+def test_heading_lines_with_long_space_runs_are_parsed_in_linear_time(
     start_vault_server: Start, vault: Vault
 ) -> None:
-    # the old note has one "<script"; the new one has none but one Dataview JS fence: the total
-    # count is equal, but the marker kind is new
-    old = "# Clip\n\nAbout the <script> tag in HTML.\n"
-    vault.peer.commit_and_push("Sources/swap.md", old)
+    # each line made the old heading patterns backtrack in cubic time
+    padded = "## a" + " " * 480 + "b\n"  # just under the 500-character limit of the index parser
+    note = "# Log\n\n" + padded * 100 + "# a" + " " * 2000 + "b\n" + "# c" + " " * 200_000 + "d\n"
+    vault.peer.commit_and_push("Resources/slow.md", note)
     client = start_vault_server(**ENABLED)
-    before = remote_count(vault)
-    for new_str in ("tag\n```dataviewjs\nx\n```", "tag `$= x`", "tag [x](javascript:y)"):
-        assert code_of(
-            client,
-            "edit_note",
-            path="Sources/swap.md",
-            old_str="the <script> tag",
-            new_str=new_str,
-            if_hash=sha(old),
-        ).startswith("FORBIDDEN_CONTENT"), new_str
-    assert remote_count(vault) == before
-    # removing the marker is fine
-    client.call(
-        "edit_note",
-        path="Sources/swap.md",
-        old_str="the <script> tag",
-        new_str="the tag",
-        if_hash=sha(old),
-    )
+    started = time.monotonic()
+    assert client.call("read_note", path="Resources/slow.md")["title"] == "Log"
+    assert time.monotonic() - started < 2
+    started = time.monotonic()
+    client.call("append_note", path="Resources/slow.md", text="x", heading="Log")
+    assert time.monotonic() - started < 2
+    assert remote_raw(vault, "Resources/slow.md").startswith("# Log\n\n" + padded)
+    started = time.monotonic()  # the heading argument itself
+    assert code_of(
+        client,
+        "append_note",
+        path="Resources/slow.md",
+        text="x",
+        heading="#" + " " * 60_000 + "\nX",
+    ).startswith("NOT_FOUND")
+    assert time.monotonic() - started < 1
+
+
+def test_the_executable_content_check_is_fast_on_large_notes(
+    start_vault_server: Start, vault: Vault
+) -> None:
+    notes = {  # about 250 KB each
+        "Resources/fences.md": "```dataviewjs\n" * 18_000,
+        "Resources/templater.md": "<%" * 125_000 + "\n",
+        "Resources/links.md": "javascript:" * 20_000 + "\n",
+        "Resources/quotes.md": "> " * 125_000 + "```dataviewjs\n",
+        "Resources/entities.md": "&amp;" * 50_000 + "lt;%\n",  # decodes to "<%" in two rounds
+    }
+    vault.peer.commit_files({**notes})
+    client = start_vault_server(**ENABLED)
+    for path, content in notes.items():
+        for name, args in (
+            ("append_note", {"path": path, "text": "x"}),
+            ("write_note", {"path": path.replace(".md", "-copy.md"), "content": content}),
+        ):
+            started = time.monotonic()
+            assert code_of(client, name, **args).startswith("FORBIDDEN_CONTENT"), (name, path)
+            assert time.monotonic() - started < 1, (name, path)
